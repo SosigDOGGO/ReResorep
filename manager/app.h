@@ -68,6 +68,7 @@ private:
     void DrawToolbarDumps();
     void DrawViewOptions(bool isMod);
     bool DrawFormatFilter(TextureFilters& filters, const std::vector<TextureFile>& files);  // true when changed
+    bool DrawKindFilter(TextureFilters& filters);                                         // true when changed
     void SortVisible(std::vector<const TextureFile*>& files, bool isMod) const;
     // Draws a texture with the chosen preview rotation/mirroring, fitted into a box.
     // extraTurns/extraMirror add to the global setting (used by the details preview's own buttons).

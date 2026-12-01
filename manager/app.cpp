@@ -83,8 +83,10 @@ bool ContainsLower(std::basic_string_view<Char> hay, std::basic_string_view<Char
 fs::path LabelsFile() { return ExeDirectory() / LabelStore::kFileName; }
 
 const ImU32 kKindColors[] = {0, 0, IM_COL32(120, 150, 255, 255), IM_COL32(200, 200, 200, 255),
-                             IM_COL32(90, 210, 255, 255)};
-const char* const kKindBadges[] = {"", "", "normal", "depth", "packed"};
+                             IM_COL32(90, 210, 255, 255), IM_COL32(255, 120, 120, 255)};
+const char* const kKindBadges[] = {"", "", "normal", "mask", "specular", "ColorMask"};
+static_assert(IM_ARRAYSIZE(kKindBadges) == size_t(TextureKind::IdMask) + 1 &&
+              IM_ARRAYSIZE(kKindColors) == IM_ARRAYSIZE(kKindBadges), "one badge per TextureKind");
 
 // The Formats dropdown's groups; their names are also what reresorep.ini stores.
 struct FormatGroup {
@@ -104,6 +106,54 @@ constexpr FormatGroup kFormatGroups[] = {
 };
 
 constexpr float kFormatFilterWidth = 150.0f;  // the dropdown on the toolbar
+
+// The texture-type (hide) dropdown next to it. Names follow the texture-usage reference.
+struct KindHider {
+    TextureKind kind;
+    const char* name;   // in the list
+    const char* brief;  // in the preview
+    bool TextureFilters::*hidden;
+    const char* tooltip;
+};
+const KindHider kKindHiders[] = {
+    {TextureKind::Normal, "Normal maps", "normals", &TextureFilters::hideNormals, "Surface bump textures, mostly purple-blue."},
+    {TextureKind::Grayscale, "Single-channel masks", "masks", &TextureFilters::hideSingleChannel,
+     "One-channel textures (BC4 and similar): zone masks, grain detail, depth/height, roughness.\n"
+     "Grey-looking colour textures (concrete, metal, logos) are not hidden."},
+    {TextureKind::Packed, "Specular (packed PBR)", "specular", &TextureFilters::hidePacked,
+     "The blue/cyan/teal ones: material values (metalness, gloss...) packed into one texture's\n"
+     "channels. Flat one-colour swatches count here too."},
+    {TextureKind::IdMask, "ColorMask", "ColorMask", &TextureFilters::hideIdMasks,
+     "Zones of pure red, green and blue on black that pick where tint, camo, gloss and metal go."},
+};
+constexpr size_t kKindHiderCount = IM_ARRAYSIZE(kKindHiders);
+
+// What the closed dropdown says: the hidden kinds by name while there are two or fewer.
+std::string KindPreview(const bool (&hidden)[kKindHiderCount]) {
+    std::string names;
+    size_t count = 0;
+    for (size_t i = 0; i < kKindHiderCount; ++i) {
+        if (!hidden[i]) continue;
+        names += count++ ? ", " : "Hide ";
+        names += kKindHiders[i].brief;
+    }
+    if (count == 0) return "All texture types";
+    if (count > 2) return "Hide " + std::to_string(count) + " of " + std::to_string(kKindHiderCount) + " types";
+    return names;
+}
+
+// Wide enough for every preview it can show.
+float KindFilterWidth() {
+    float widest = 0;
+    for (unsigned mask = 0; mask < (1u << kKindHiderCount); ++mask) {
+        bool hidden[kKindHiderCount];
+        for (size_t i = 0; i < kKindHiderCount; ++i) hidden[i] = (mask >> i) & 1;
+        widest = std::max(widest, ImGui::CalcTextSize(KindPreview(hidden).c_str()).x);
+    }
+    return widest + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetFrameHeight();
+}
+
+static_assert(IM_ARRAYSIZE(kFormatGroups) <= 32, "DrawGrid keeps a bit per format group");
 
 // Index into kFormatGroups.
 size_t FormatGroupOf(DXGI_FORMAT f) {
@@ -1080,7 +1130,8 @@ void App::OpenTint(const std::vector<const TextureFile*>& mods) {
         }
         // Tinting these changes lighting or material, not colour: left out unless asked for.
         const TextureKind kind = KindOf(*f);
-        (kind == TextureKind::Normal || kind == TextureKind::Packed ? d.maps : d.files).push_back(*f);
+        const bool map = kind == TextureKind::Normal || kind == TextureKind::Packed || kind == TextureKind::IdMask;
+        (map ? d.maps : d.files).push_back(*f);
     }
     // The preview shows the first texture, small.
     const std::vector<TextureFile>& shown = d.files.empty() ? d.maps : d.files;
@@ -1216,7 +1267,7 @@ void App::DrawTintPopup() {
     const size_t count = d.files.size() + (d.includeMaps ? d.maps.size() : 0);
     ImGui::Text("%zu %s will be tinted.", count, count == 1 ? "texture" : "textures");
     if (!d.maps.empty()) {
-        ImGui::Checkbox(("Also tint the " + std::to_string(d.maps.size()) + " normal / packed map(s)").c_str(),
+        ImGui::Checkbox(("Also tint the " + std::to_string(d.maps.size()) + " normal / specular / ColorMask texture(s)").c_str(),
                         &d.includeMaps);
         ImGui::SetItemTooltip("Those hold lighting and material data, not colour: tinting them usually breaks how "
                               "the surface looks. Leave this off unless you know you want it.");
@@ -1840,19 +1891,8 @@ void App::DrawViewOptions(bool isMod) {
     TextureFilters& flt = settings_.FiltersFor(isMod);
     flow(kFormatFilterWidth, kGroupGap);
     changed |= DrawFormatFilter(flt, isMod ? library_.mods() : library_.dumps());
-    flow(checkboxWidth("Hide normal maps"), style.ItemSpacing.x);
-    changed |= ImGui::Checkbox("Hide normal maps", &flt.hideNormals);
-    flow(checkboxWidth("Hide depth / grayscale"), style.ItemSpacing.x);
-    changed |= ImGui::Checkbox("Hide depth / grayscale", &flt.hideGrayscale);
-    ImGui::SetItemTooltip("Single-channel textures (BC4 and similar): depth/height, roughness, masks.\n"
-                          "Grey-looking colour textures (concrete, metal, logos) are not hidden.\n"
-                          "Texture types are detected automatically in the background.");
-    flow(checkboxWidth("Hide packed / masks"), style.ItemSpacing.x);
-    changed |= ImGui::Checkbox("Hide packed / masks", &flt.hidePacked);
-    ImGui::SetItemTooltip("Data textures that are not pictures:\n"
-                          "- the blue/cyan/teal ones: grayscale maps (roughness, AO...) packed into one texture's channels\n"
-                          "- flat red/green/blue material ID masks\n"
-                          "Texture types are detected automatically in the background.");
+    flow(KindFilterWidth(), style.ItemSpacing.x);
+    changed |= DrawKindFilter(flt);
     flow(checkboxWidth("Black Ice only"), style.ItemSpacing.x);
     changed |= ImGui::Checkbox("Black Ice only", &flt.onlyBlackIce);
     ImGui::SetItemTooltip("Only textures of the Black Ice weapon skin: icy cyan with white highlights and dark\n"
@@ -1917,25 +1957,127 @@ bool App::DrawFormatFilter(TextureFilters& flt, const std::vector<TextureFile>& 
     return changed;
 }
 
+bool App::DrawKindFilter(TextureFilters& flt) {
+    bool hidden[kKindHiderCount];
+    size_t hiddenCount = 0;
+    for (size_t i = 0; i < kKindHiderCount; ++i) hiddenCount += hidden[i] = flt.*kKindHiders[i].hidden;
+    const std::string preview = KindPreview(hidden);
+
+    bool changed = false;
+    ImGui::SetNextItemWidth(KindFilterWidth());
+    if (hiddenCount) ImGui::PushStyleColor(ImGuiCol_Text, AccentTextColor());  // a reminder that it hides some
+    const bool open = ImGui::BeginCombo("##kinds", preview.c_str(), ImGuiComboFlags_HeightLargest);
+    if (hiddenCount) ImGui::PopStyleColor();
+    if (!open) {
+        ImGui::SetItemTooltip("Which kinds of texture are hidden: normal maps, masks, specular, ColorMask.\n"
+                              "Kinds are told apart by how the texture looks, in the background.");
+        return false;
+    }
+    if (ImGui::SmallButton("Hide all")) {
+        for (const KindHider& h : kKindHiders) flt.*h.hidden = true;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Show all")) {
+        for (const KindHider& h : kKindHiders) flt.*h.hidden = false;
+        changed = true;
+    }
+    ImGui::Separator();
+    ImGui::TextColored(kDimColor, "Hide:");
+    for (const KindHider& h : kKindHiders) {
+        changed |= ImGui::Checkbox(h.name, &(flt.*h.hidden));
+        ImGui::SetItemTooltip("%s", h.tooltip);
+    }
+    ImGui::EndCombo();
+    return changed;
+}
+
 void App::DrawGrid(const std::vector<TextureFile>& files, bool isMod) {
-    const TextureFilters& flt = settings_.FiltersFor(isMod);
+    TextureFilters& flt = settings_.FiltersFor(isMod);
+    // Which hide filters keep a texture out: none means it is shown. Search matches that a filter
+    // hides are counted, so the user can be told (they asked for that hash, after all).
+    struct Hidden {
+        bool turnedOff = false, modded = false, blackIce = false;
+        bool kind[kKindHiderCount] = {};
+        uint32_t formats = 0;  // bit per kFormatGroups entry
+        bool Any() const {
+            return turnedOff || modded || blackIce || formats ||
+                   std::find(std::begin(kind), std::end(kind), true) != std::end(kind);
+        }
+    };
+    const bool searching = filter_[0] != 0;
+    // While searching every reason is collected for the notice; otherwise the first one will do.
+    auto hiddenBy = [&](const TextureFile& f, Hidden& why) {
+        why.turnedOff = isMod && !showDisabled_ && !f.enabled;
+        why.modded = !isMod && hideModdedDumps_ && library_.IsModded(f.hash);
+        if (!searching && (why.turnedOff || why.modded)) return true;
+        if (flt.hideNormals || flt.hideSingleChannel || flt.hidePacked || flt.hideIdMasks) {
+            const TextureKind kind = KindOf(f);
+            for (size_t i = 0; i < kKindHiderCount; ++i)
+                why.kind[i] = flt.*kKindHiders[i].hidden && kind == kKindHiders[i].kind;
+        }
+        if (!flt.hiddenFormats.empty()) {
+            const size_t group = FormatGroupOf(f.format);
+            if (flt.hiddenFormats.count(kFormatGroups[group].name)) why.formats |= 1u << group;
+        }
+        if (!searching && why.Any()) return true;
+        why.blackIce = flt.onlyBlackIce && !IsBlackIce(f);
+        return why.Any();
+    };
     std::vector<const TextureFile*> visible;
     visible.reserve(files.size());
+    size_t hiddenMatches = 0;
+    Hidden hiddenWhy;  // every filter that hides at least one match
     for (const auto& f : files) {
-        if (isMod && !showDisabled_ && !f.enabled) continue;
-        if (isMod && !InView(f)) continue;
-        if (!isMod && hideModdedDumps_ && library_.IsModded(f.hash)) continue;
-        if (flt.hideNormals || flt.hideGrayscale || flt.hidePacked) {
-            const TextureKind kind = KindOf(f);
-            if (flt.hideNormals && kind == TextureKind::Normal) continue;
-            if (flt.hideGrayscale && kind == TextureKind::Grayscale) continue;
-            if (flt.hidePacked && kind == TextureKind::Packed) continue;
+        if (isMod && !InView(f)) continue;  // the mod picked on the left: not a filter, see below
+        if (searching && !MatchesFilter(f)) continue;
+        Hidden why;
+        if (!hiddenBy(f, why)) {
+            visible.push_back(&f);
+            continue;
         }
-        if (!flt.hiddenFormats.empty() && flt.hiddenFormats.count(kFormatGroups[FormatGroupOf(f.format)].name)) continue;
-        if (flt.onlyBlackIce && !IsBlackIce(f)) continue;
-        if (MatchesFilter(f)) visible.push_back(&f);
+        ++hiddenMatches;
+        hiddenWhy.turnedOff |= why.turnedOff;
+        hiddenWhy.modded |= why.modded;
+        hiddenWhy.blackIce |= why.blackIce;
+        for (size_t i = 0; i < kKindHiderCount; ++i) hiddenWhy.kind[i] |= why.kind[i];
+        hiddenWhy.formats |= why.formats;
     }
     SortVisible(visible, isMod);
+
+    // A search that matches textures the filters hide says so, and can show them.
+    if (searching && hiddenMatches) {
+        std::string names;
+        auto add = [&](const std::string& name) { names += (names.empty() ? "" : ", ") + name; };
+        if (hiddenWhy.turnedOff) add("\"Show turned off\" unticked");
+        if (hiddenWhy.modded) add("Hide already modded");
+        for (size_t i = 0; i < kKindHiderCount; ++i)
+            if (hiddenWhy.kind[i]) add(kKindHiders[i].name);
+        if (hiddenWhy.formats) {
+            std::string formats;
+            for (size_t g = 0; g < IM_ARRAYSIZE(kFormatGroups); ++g)
+                if (hiddenWhy.formats & (1u << g)) formats += (formats.empty() ? "" : ", ") + std::string(kFormatGroups[g].name);
+            add("Formats (" + formats + ")");
+        }
+        if (hiddenWhy.blackIce) add("Black Ice only");
+        if (ImGui::SmallButton("Show them")) {
+            // Turns off just the filters that hid them; the rest stay as they are.
+            if (hiddenWhy.turnedOff) showDisabled_ = true;
+            if (hiddenWhy.modded) hideModdedDumps_ = false;
+            for (size_t i = 0; i < kKindHiderCount; ++i)
+                if (hiddenWhy.kind[i]) flt.*kKindHiders[i].hidden = false;
+            for (size_t g = 0; g < IM_ARRAYSIZE(kFormatGroups); ++g)
+                if (hiddenWhy.formats & (1u << g)) flt.hiddenFormats.erase(kFormatGroups[g].name);
+            if (hiddenWhy.blackIce) flt.onlyBlackIce = false;
+            settings_.Save();
+        }
+        ImGui::SetItemTooltip("Turns off the filters named here.");
+        ImGui::SameLine();
+        ImGui::PushTextWrapPos(0.0f);  // several filters make a long line
+        ImGui::TextColored(AccentTextColor(), "%zu match(es) for \"%s\" hidden by: %s", hiddenMatches, filter_,
+                           names.c_str());
+        ImGui::PopTextWrapPos();
+    }
 
     // The details panel shows one of the selected textures: kept while it is still selected,
     // else the first one shown.
@@ -1961,7 +2103,7 @@ void App::DrawGrid(const std::vector<TextureFile>& files, bool isMod) {
     }
 
     if (visible.empty() && filter_[0]) {
-        ImGui::TextColored(kDimColor, "Nothing here matches \"%s\".", filter_);
+        if (!hiddenMatches) ImGui::TextColored(kDimColor, "Nothing here matches \"%s\".", filter_);
         const size_t other = CountMatches(isMod ? library_.dumps() : library_.mods());
         if (other) {
             ImGui::TextColored(kDimColor, "%zu match(es) in %s.", other, isMod ? "Dumps" : "Mods");
@@ -2190,10 +2332,10 @@ void App::DrawCard(const TextureFile& file, bool isMod, float size) {
         dl->AddText(ImVec2(pos.x + size - w - 6, pos.y + 4), IM_COL32(255, 220, 120, 255), "enc");
     }
 
-    if (const TextureKind kind = KindOf(file);
-        kind == TextureKind::Normal || kind == TextureKind::Grayscale || kind == TextureKind::Packed) {
-        const char* badge = kKindBadges[int(kind)];
-        const float w = ImGui::CalcTextSize(badge).x;
+    const TextureKind kind = KindOf(file);
+    const char* badge = kKindBadges[int(kind)];
+    // Left off cards too small to hold it ("ColorMask" is wider than the smallest size).
+    if (const float w = ImGui::CalcTextSize(badge).x; *badge && w + 12 <= size) {
         dl->AddRectFilled(ImVec2(pos.x + size - w - 10, pos.y + size - textH - 6), ImVec2(pos.x + size - 2, pos.y + size - 2),
                           IM_COL32(20, 20, 24, 200), 3.0f);
         dl->AddText(ImVec2(pos.x + size - w - 6, pos.y + size - textH - 4), kKindColors[int(kind)], badge);
@@ -2826,7 +2968,7 @@ void App::DrawSimilarWindow() {
         const std::string* srcLabel = labels_.Get(src.hash);
         if (srcLabel && !label) {
             const std::string suggested =
-                *srcLabel + (r.kind == TextureKind::Normal ? " (normal)" : r.kind == TextureKind::Grayscale ? " (depth)" : "");
+                *srcLabel + (r.kind == TextureKind::Normal ? " (normal)" : r.kind == TextureKind::Grayscale ? " (mask)" : "");
             ImGui::SameLine();
             if (ImGui::SmallButton(("Label \"" + suggested + "\"").c_str())) SetLabel(r.hash, suggested);
         }
@@ -3214,7 +3356,7 @@ void App::DrawSettings() {
         if (settings_.separateFilters) settings_.dumpFilters = settings_.filters;  // Dumps start from what is set now
         settings_.Save();
     }
-    HelpMarker("The Hide normal maps / depth / packed and Black Ice only boxes and the Formats dropdown are "
+    HelpMarker("The texture-type and Formats dropdowns and the Black Ice only box are "
                "set separately on the Mods and Dumps tabs. Off: one set of filters for both. The search box is always shared.");
 
     ImGui::SeparatorText("Labels");

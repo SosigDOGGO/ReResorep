@@ -75,8 +75,10 @@ void ManagerSettings::Load() {
     auto loadFilters = [&](const std::string& prefix) {
         TextureFilters f;
         f.hideNormals = ini.GetBool(prefix + "hide_normals", false);
-        f.hideGrayscale = ini.GetBool(prefix + "hide_grayscale", false);
+        f.hideSingleChannel = ini.GetBool(prefix + "hide_grayscale", false);
         f.hidePacked = ini.GetBool(prefix + "hide_packed", false);
+        // ID maps used to be hidden with packed maps: keep them hidden for those who had that on.
+        f.hideIdMasks = ini.GetBool(prefix + "hide_id_masks", f.hidePacked);
         f.onlyBlackIce = ini.GetBool(prefix + "only_black_ice", false);
         // "BC4,BC5"
         const std::string hidden = ini.GetOr(prefix + "hide_formats", "");
@@ -143,8 +145,9 @@ bool ManagerSettings::Save() const {
     ini.Set("ui_accent_color", HexColor(accentColor));
     auto saveFilters = [&](const std::string& prefix, const TextureFilters& f) {
         ini.SetBool(prefix + "hide_normals", f.hideNormals);
-        ini.SetBool(prefix + "hide_grayscale", f.hideGrayscale);
+        ini.SetBool(prefix + "hide_grayscale", f.hideSingleChannel);
         ini.SetBool(prefix + "hide_packed", f.hidePacked);
+        ini.SetBool(prefix + "hide_id_masks", f.hideIdMasks);
         ini.SetBool(prefix + "only_black_ice", f.onlyBlackIce);
         std::string hidden;
         for (const std::string& g : f.hiddenFormats) hidden += (hidden.empty() ? "" : ",") + g;

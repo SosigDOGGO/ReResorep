@@ -30,8 +30,9 @@ static int g_failures = 0;
 constexpr uint32_t kSize = 128;
 using HeightFn = std::function<float(float, float)>;  // height 0..1 at (u, v)
 
-static void Save(const fs::path& path, DXGI_FORMAT fmt, const std::vector<uint8_t>& px, uint32_t bpp) {
-    const auto dds = WriteDds(fmt, kSize, kSize, {{px.data(), kSize * bpp}});
+static void Save(const fs::path& path, DXGI_FORMAT fmt, const std::vector<uint8_t>& px, uint32_t bpp,
+                 uint32_t size = kSize) {
+    const auto dds = WriteDds(fmt, size, size, {{px.data(), size * bpp}});
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(dds.data()), std::streamsize(dds.size()));
 }
 
@@ -185,7 +186,44 @@ int main() {
     WriteColor(dir / L"idmask.dds", plates, 0xFF0000FF, 0xFF00FF00);
     TextureTraits idMask;
     CHECK(analyzer.AnalyzeNow(dir / L"idmask.dds", idMask));
-    CHECK(idMask.kind == TextureKind::Packed);
+    CHECK(idMask.kind == TextureKind::IdMask);
+    // ID map with zones cut out by 1-bit alpha (as some BC1 ones are): still an ID map.
+    {
+        std::vector<uint8_t> px(kSize * kSize * 4);
+        for (uint32_t y = 0; y < kSize; ++y)
+            for (uint32_t x = 0; x < kSize; ++x) {
+                uint32_t c = x < kSize / 2 ? 0xFF0000FFu : y < kSize / 2 ? 0xFFFF0000u : 0xFF00FF00u;
+                if (x >= kSize - 12 && y < 48) c = 0x00000000u;  // ~3.5% transparent black
+                std::memcpy(&px[(y * kSize + x) * 4], &c, 4);
+            }
+        Save(dir / L"idmask_alpha.dds", DXGI_FORMAT_R8G8B8A8_UNORM, px, 4);
+    }
+    // A one-colour swatch is not an ID map: it stays with the flat (packed) textures.
+    WriteColor(dir / L"redswatch.dds", plates, 0xFF0000FF, 0xFF0000FF);
+    TextureTraits idMaskAlpha, redSwatch;
+    CHECK(analyzer.AnalyzeNow(dir / L"idmask_alpha.dds", idMaskAlpha));
+    CHECK(analyzer.AnalyzeNow(dir / L"redswatch.dds", redSwatch));
+    CHECK(idMaskAlpha.kind == TextureKind::IdMask);
+    CHECK(redSwatch.kind == TextureKind::Packed);
+    // Mostly black with one red zone (many Siege ColorMasks): a ColorMask.
+    WriteColor(dir / L"redzone.dds", plates, 0xFF0000FF, 0xFF000000);
+    TextureTraits redZone;
+    CHECK(analyzer.AnalyzeNow(dir / L"redzone.dds", redZone));
+    CHECK(redZone.kind == TextureKind::IdMask);
+    // The same picture at icon size (32x32): a UI icon, not a ColorMask (the other checks decide).
+    {
+        constexpr uint32_t kIcon = 32;
+        std::vector<uint8_t> px(kIcon * kIcon * 4);
+        for (uint32_t y = 0; y < kIcon; ++y)
+            for (uint32_t x = 0; x < kIcon; ++x) {
+                const uint32_t c = plates((x + 0.5f) / kIcon, (y + 0.5f) / kIcon) > 0.5f ? 0xFF0000FFu : 0xFF000000u;
+                std::memcpy(&px[(y * kIcon + x) * 4], &c, 4);
+            }
+        Save(dir / L"redicon.dds", DXGI_FORMAT_R8G8B8A8_UNORM, px, 4, kIcon);
+    }
+    TextureTraits redIcon;
+    CHECK(analyzer.AnalyzeNow(dir / L"redicon.dds", redIcon));
+    CHECK(redIcon.kind != TextureKind::IdMask);
 
     const float aa = DetailSimilarity(colorA, normalA), ab = DetailSimilarity(colorA, normalB);
     const float bb = DetailSimilarity(colorB, normalB), ba = DetailSimilarity(colorB, normalA);

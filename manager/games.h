@@ -30,8 +30,9 @@ struct SortOrder {
 // Which textures the Mods/Dumps grids hide.
 struct TextureFilters {
     bool hideNormals = false;
-    bool hideGrayscale = false;
+    bool hideSingleChannel = false;
     bool hidePacked = false;
+    bool hideIdMasks = false;
     bool onlyBlackIce = false;
     // Format groups ("BC1", "BC7", "Uncompressed"...) unticked in the Formats dropdown. Hidden
     // rather than shown, so a group added later starts out visible.

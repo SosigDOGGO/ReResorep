@@ -21,7 +21,7 @@ namespace {
 constexpr int kSample = 32;   // GPU sample size
 constexpr int kDetail = 16;   // fingerprint size
 constexpr uint32_t kLoadMax = 64;  // largest mip read from disk for analysis
-constexpr char kCacheMagic[4] = {'R', 'R', 'A', '8'};  // bump when classification changes
+constexpr char kCacheMagic[4] = {'R', 'R', 'A', 'B'};  // bump when classification changes
 
 }  // namespace
 
@@ -63,13 +63,14 @@ const char* KindName(TextureKind kind) {
     switch (kind) {
         case TextureKind::Color: return "Color";
         case TextureKind::Normal: return "Normal map";
-        case TextureKind::Grayscale: return "Depth / single channel (mask, roughness, height)";
-        case TextureKind::Packed: return "Packed material map / ID mask";
+        case TextureKind::Grayscale: return "Single-channel mask (depth, roughness, height)";
+        case TextureKind::Packed: return "Specular (packed PBR)";
+        case TextureKind::IdMask: return "ColorMask";
         default: return "Not analysed yet";
     }
 }
 
-TextureTraits AnalyzePixels(const float* rgba, DXGI_FORMAT format) {
+TextureTraits AnalyzePixels(const float* rgba, DXGI_FORMAT format, bool modelSized) {
     constexpr int n = kSample * kSample;
     const int channels = ChannelCount(format);
     const bool snorm = IsSnormFormat(format);
@@ -87,6 +88,7 @@ TextureTraits AnalyzePixels(const float* rgba, DXGI_FORMAT format) {
         for (int i = 0; i < n; ++i) detail[i * 3] = px[i * 4 + c];
     } else {
         int unitVectors = 0, transparent = 0, blueFull = 0, redEmpty = 0, flat = 0, primary = 0;
+        int exclusive = 0, black = 0, pure[3] = {};  // ID map counts (see below)
         double meanX = 0, meanY = 0, meanB = 0, blueLift = 0;
         for (int i = 0; i < n; ++i) {
             const float r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
@@ -100,6 +102,11 @@ TextureTraits AnalyzePixels(const float* rgba, DXGI_FORMAT format) {
                 ++flat;
                 primary += std::max({r, g, b}) - std::min({r, g, b}) > 0.6f;
             }
+            exclusive += r + g + b < 1.25f;
+            black += std::max({r, g, b}) < 0.2f;
+            pure[0] += r > 0.7f && g < 0.2f && b < 0.2f;
+            pure[1] += g > 0.7f && r < 0.2f && b < 0.2f;
+            pure[2] += b > 0.7f && r < 0.2f && g < 0.2f;
             const float x = r * 2 - 1, y = g * 2 - 1;
             meanX += x;
             meanY += y;
@@ -117,13 +124,29 @@ TextureTraits AnalyzePixels(const float* rgba, DXGI_FORMAT format) {
         meanB /= n;
         blueLift /= n;
         const bool centred = std::fabs(meanX) < 0.35 && std::fabs(meanY) < 0.35;
+        // ID map (ColorMask): the channels hardly ever overlap (where a red and a blue zone meet
+        // the sample blends to purple, never towards white), and either
+        // - half the pixels or more are pure red, green or blue, at least two of the three, or
+        // - black aside, nearly every pixel is pure red, green or blue: one colour will do when
+        //   at least a tenth is black (a plain one-colour swatch stays a flat swatch below).
+        // Tried on ~7500 Siege dumps with a CPU box-filtered 32x32 stand-in for this sample:
+        // 277 matches, all ID maps by eye, once textures under 64 px were left out (small
+        // red/blue UI icons look the same). Alpha is not checked: some cut zones out with BC1's 1-bit alpha.
+        const int pureTotal = pure[0] + pure[1] + pure[2];
+        const int pureColours = (pure[0] >= n * 0.02) + (pure[1] >= n * 0.02) + (pure[2] >= n * 0.02);
+        const int coloured = n - black;
+        const bool idMask = modelSized && exclusive >= n * 0.95 &&
+                            ((pureTotal >= n * 0.5 && pureColours >= 2) ||
+                             (pureTotal >= n * 0.03 && pureTotal >= coloured * 0.75 &&
+                              (pureColours >= 2 || black >= n * 0.1)));
         if (channels == 2 && unitVectors > n * 0.95 && centred) t.kind = TextureKind::Normal;
         else if (channels == 4 && unitVectors > n * 0.9 && meanB > 0.6 && centred) t.kind = TextureKind::Normal;
-        // Packed maps and masks, checked against ~5300 Siege dumps. None of them use alpha.
+        // Packed maps and flat swatches, checked against ~5300 Siege dumps. None of them use alpha.
         // - Blue near full and well above red or green. White, grey and pale-pink art has blue
         //   near full too, but not above the others.
         // - Darker variants of the same: red empty almost everywhere, blue far above the rest.
-        // - Material ID masks: nearly all pixels pure colours, a good part of them red/green/blue.
+        // - Flat swatches: nearly all pixels pure colours (black, white, one primary...).
+        else if (channels == 4 && idMask) t.kind = TextureKind::IdMask;
         else if (channels == 4 && transparent < n * 0.03 &&
                  ((blueFull >= n * 0.9 && blueLift > 0.25) || (redEmpty >= n * 0.7 && blueLift > 0.45) ||
                   (flat >= n * 0.85 && primary >= n * 0.3)))
@@ -382,12 +405,20 @@ size_t TextureAnalyzer::Pending() {
     return queue_.size();
 }
 
+namespace {
+TextureTraits Analyze(const DdsImage& img, const std::vector<float>& rgba) {
+    // img is the analysis mip (at most kLoadMax): 64 on both sides means the texture is 64 or more.
+    static_assert(kLoadMax == 64, "the size check below reads the analysis mip");
+    return AnalyzePixels(rgba.data(), img.format, std::min(img.width, img.height) >= 64);
+}
+}  // namespace
+
 bool TextureAnalyzer::AnalyzeNow(const fs::path& path, TextureTraits& out) {
     Gpu gpu;
     DdsImage img;
     std::vector<float> rgba;
     if (!gpu.Init(useWarp_) || !LoadTextureMips(path.wstring(), kLoadMax, img) || !gpu.Sample(img, rgba)) return false;
-    out = AnalyzePixels(rgba.data(), img.format);
+    out = Analyze(img, rgba);
     return true;
 }
 
@@ -438,7 +469,7 @@ void TextureAnalyzer::Worker() {
         DdsImage img;
         std::vector<float> rgba;
         if (gpuOk && LoadTextureMips(path, kLoadMax, img) && !img.isVolume && gpu.Sample(img, rgba))
-            traits = AnalyzePixels(rgba.data(), img.format);
+            traits = Analyze(img, rgba);
 
         bool save = false;
         {
@@ -469,7 +500,7 @@ void TextureAnalyzer::LoadCache() {
         in.read(reinterpret_cast<char*>(&e.size), 8);
         in.read(reinterpret_cast<char*>(&kind), 1);
         in.read(reinterpret_cast<char*>(e.traits.detail.data()), e.traits.detail.size());
-        if (!in || (kind & 0x7F) > uint8_t(TextureKind::Packed)) break;
+        if (!in || (kind & 0x7F) > uint8_t(TextureKind::IdMask)) break;
         e.traits.kind = TextureKind(kind & 0x7F);
         e.traits.icy = (kind & 0x80) != 0;
         e.done = true;

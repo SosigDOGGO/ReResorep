@@ -51,9 +51,10 @@ Existing Resorep texture packs keep working unchanged. That includes `<hash>.dds
   included when searching. *Settings → Labels* imports and exports them. The format is
   `hash=label` per line; CSV and tab-separated also work.
 - **Texture types:** each texture is classified in the background on its own GPU device, and
-  the result is cached in `texture_analysis.cache`. The types are *colour*, *normal map* and
-  *depth/grayscale*. The last covers masks, roughness, height and monochrome icons. *Hide
-  normal maps* and *Hide depth / grayscale* filter the grids.
+  the result is cached in `texture_analysis.cache`. Types are told apart by how the texture looks:
+  *colour*, *normal map*, *single-channel mask* (masks, roughness, height), *specular* (packed
+  PBR values, the blue/cyan ones) and *ColorMask* (red/green/blue zone maps). The texture-type
+  dropdown on the toolbar hides any of the last four.
 - **Find its normal map / Find similar textures** (right-click a texture). Candidates are
   ranked by how well their detail lines up with the texture, whether they're the same size,
   and, for dumps, how close together they were saved: games load a material's textures
@@ -89,7 +90,7 @@ for example to turn Black Ice red. Pick a colour, and the dialog shows a before/
 - **Colorize** puts the colour's hue and saturation on every pixel, grey and white parts included.
 - **Multiply** multiplies the texture by the colour, like tinted glass.
 
-Strength, Saturation and Brightness fine-tune the result. Normal maps and packed material maps
+Strength, Saturation and Brightness fine-tune the result. Normal maps, specular maps and ColorMasks
 are left out unless you tick the box for them. Each texture keeps its format and mips (BC1, BC2,
 BC3, BC7 and 8-bit RGBA can be tinted; BC7 is re-encoded with a simpler encoder, which can soften
 fine detail a little). Originals go to the Recycle Bin, so a tint can be undone from there.
@@ -294,7 +295,7 @@ anything, for example to try a change to the workflow.
 
 ## Version and credits
 
-The version is set once, in `CMakeLists.txt` (`project(... VERSION 2.5.7)`). From there it goes
+The version is set once, in `CMakeLists.txt` (`project(... VERSION 2.5.8)`). From there it goes
 into the window title, the **About** tab and the version info of `ReResorep.exe`.
 
 The proxy has its own version, `RERESOREP_PROXY_VERSION` in `CMakeLists.txt`. It goes into the

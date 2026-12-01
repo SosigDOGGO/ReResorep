@@ -15,10 +15,13 @@
 
 namespace resorep::ui {
 
+// All judged by how the pixels look, nothing else.
 // Packed: several grayscale maps (roughness, AO, masks...) stored in one texture's channels,
 // which in Siege shows as blue/cyan/teal: blue high, red near zero, the detail mostly in green.
-// Flat red/green/blue material ID masks are counted here too: data, not pictures.
-enum class TextureKind : uint8_t { Unknown, Color, Normal, Grayscale, Packed };
+// Flat single-colour swatches count here too.
+// IdMask: a ColorMask (material ID map): zones of pure red, green and blue on black.
+// New kinds go at the end: the analysis cache stores the number.
+enum class TextureKind : uint8_t { Unknown, Color, Normal, Grayscale, Packed, IdMask };
 const char* KindName(TextureKind kind);
 // How many channels a format really stores: 1 (R/A only), 2 (RG, e.g. BC5) or 4.
 int ChannelCount(DXGI_FORMAT format);
@@ -35,7 +38,8 @@ struct TextureTraits {
 };
 
 // Classifies a 32x32 RGBA sample (values as sampled by the GPU) of a texture in `format`.
-TextureTraits AnalyzePixels(const float* rgba32x32, DXGI_FORMAT format);
+// `modelSized`: the texture is 64x64 or more (ColorMasks are; UI icons that look like them aren't).
+TextureTraits AnalyzePixels(const float* rgba32x32, DXGI_FORMAT format, bool modelSized = true);
 // Correlation of two detail maps, -1..1 (0 when either has no detail).
 float DetailSimilarity(const TextureTraits& a, const TextureTraits& b);
 
